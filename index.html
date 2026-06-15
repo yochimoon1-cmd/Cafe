@@ -1,0 +1,635 @@
+"""
+Latte Lane Coffee Shop - Blender Scene Generator
+Cozy modern coffee shop interior for animated YouTube series
+Reference: Navy blue exterior, warm golden pendant lights, wooden furniture
+Run via: Blender Scripting tab → Paste → Run Script
+"""
+
+import bpy
+import math
+from mathutils import Vector
+
+# ──────────────────────────────────────────────
+#  SCENE CONFIGURATION (edit these to rescale)
+# ──────────────────────────────────────────────
+
+CFG = {
+    "room_w": 16.0,      # X width
+    "room_d": 14.0,      # Y depth
+    "room_h": 3.6,       # Z height
+    "wall_thickness": 0.15,
+    "floor_thickness": 0.12,
+    "counter_y_offset": 2.5,   # metres from back wall centre
+    "table_rows": [(-1.5, 4), (1.5, 4), (4.0, 4)],   # (y, count_per_row)
+    "lamp_warm":  (1.00, 0.88, 0.65),
+    "sun_color":  (1.00, 0.92, 0.78),
+}
+
+HW = CFG["room_w"] / 2
+HD = CFG["room_d"] / 2
+
+# ──────────────────────────────────────────────
+#  UTILITIES
+# ──────────────────────────────────────────────
+
+def clear_scene():
+    bpy.ops.object.select_all(action='SELECT')
+    bpy.ops.object.delete(use_global=False)
+    for c in list(bpy.data.collections):
+        bpy.data.collections.remove(c)
+
+def new_col(name, parent=None):
+    c = bpy.data.collections.new(name)
+    (parent if parent else bpy.context.scene.collection).children.link(c)
+    return c
+
+def link(obj, col):
+    col.objects.link(obj)
+    if obj.name in bpy.context.scene.collection.objects:
+        bpy.context.scene.collection.objects.unlink(obj)
+
+def mat(name, color, rough=0.8, metal=0.0, emit=None, emit_str=3.0, alpha=1.0):
+    if m := bpy.data.materials.get(name):
+        return m
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    b = m.node_tree.nodes["Principled BSDF"]
+    b.inputs["Base Color"].default_value    = (*color, 1.0)
+    b.inputs["Roughness"].default_value     = rough
+    b.inputs["Metallic"].default_value      = metal
+    if emit:
+        b.inputs["Emission Color"].default_value  = (*emit, 1.0)
+        b.inputs["Emission Strength"].default_value = emit_str
+    if alpha < 1.0:
+        m.blend_method = 'BLEND'
+        b.inputs["Alpha"].default_value = alpha
+    return m
+
+def asgn(obj, material):
+    if obj.data.materials:
+        obj.data.materials[0] = material
+    else:
+        obj.data.materials.append(material)
+
+def box(name, loc, scale, m=None, col=None):
+    bpy.ops.mesh.primitive_cube_add(location=loc)
+    o = bpy.context.active_object
+    o.name = name
+    o.scale = scale
+    bpy.ops.object.transform_apply(scale=True)
+    if m:   asgn(o, m)
+    if col: link(o, col)
+    return o
+
+def cyl(name, loc, r, d, rot=(0,0,0), m=None, col=None, verts=16):
+    bpy.ops.mesh.primitive_cylinder_add(
+        vertices=verts, radius=r, depth=d, location=loc,
+        rotation=[math.radians(x) for x in rot])
+    o = bpy.context.active_object
+    o.name = name
+    if m:   asgn(o, m)
+    if col: link(o, col)
+    return o
+
+def cone(name, loc, r1, r2, d, m=None, col=None):
+    bpy.ops.mesh.primitive_cone_add(radius1=r1, radius2=r2, depth=d, location=loc)
+    o = bpy.context.active_object
+    o.name = name
+    if m:   asgn(o, m)
+    if col: link(o, col)
+    return o
+
+def sph(name, loc, r, m=None, col=None):
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=r, location=loc, segments=12, ring_count=8)
+    o = bpy.context.active_object
+    o.name = name
+    if m:   asgn(o, m)
+    if col: link(o, col)
+    return o
+
+def cam(name, loc, rot_deg, focal=35, col=None):
+    d = bpy.data.cameras.new(name)
+    d.lens = focal
+    o = bpy.data.objects.new(name, d)
+    o.location = loc
+    o.rotation_euler = [math.radians(r) for r in rot_deg]
+    bpy.context.scene.collection.objects.link(o)
+    if col: link(o, col)
+    return o
+
+def lamp(name, loc, energy, kind='POINT', color=None, col=None,
+         spot_deg=55, spot_blend=0.35, radius=0.15):
+    color = color or CFG["lamp_warm"]
+    d = bpy.data.lights.new(name, kind)
+    d.energy = energy
+    d.color  = color
+    d.shadow_soft_size = radius
+    if kind == 'SPOT':
+        d.spot_size  = math.radians(spot_deg)
+        d.spot_blend = spot_blend
+    o = bpy.data.objects.new(name, d)
+    o.location = loc
+    bpy.context.scene.collection.objects.link(o)
+    if col: link(o, col)
+    return o
+
+# ──────────────────────────────────────────────
+#  MATERIALS
+# ──────────────────────────────────────────────
+
+def build_mats():
+    M = {}
+    # Architecture
+    M["floor"]        = mat("M_Floor",        (0.45,0.28,0.14), rough=0.55)
+    M["wall_warm"]    = mat("M_WallWarm",      (0.92,0.88,0.82), rough=0.92)
+    M["wall_navy"]    = mat("M_WallNavy",      (0.10,0.13,0.20), rough=0.88)
+    M["ceiling"]      = mat("M_Ceiling",       (0.96,0.94,0.90), rough=1.00)
+    M["baseboard"]    = mat("M_Baseboard",     (0.86,0.82,0.76), rough=0.70)
+    M["rug"]          = mat("M_Rug",           (0.50,0.35,0.20), rough=1.00)
+    # Counter
+    M["ctr_body"]     = mat("M_CounterBody",   (0.10,0.13,0.20), rough=0.72)
+    M["ctr_top"]      = mat("M_CounterTop",    (0.55,0.38,0.22), rough=0.40, metal=0.05)
+    M["wood_dark"]    = mat("M_WoodDark",      (0.28,0.16,0.08), rough=0.65)
+    M["wood_mid"]     = mat("M_WoodMid",       (0.45,0.28,0.14), rough=0.70)
+    # Furniture
+    M["chair_seat"]   = mat("M_ChairSeat",     (0.62,0.42,0.25), rough=0.78)
+    M["metal"]        = mat("M_Metal",         (0.75,0.73,0.70), rough=0.18, metal=0.95)
+    M["metal_dark"]   = mat("M_MetalDark",     (0.30,0.28,0.26), rough=0.25, metal=0.90)
+    # Windows / door
+    M["win_frame"]    = mat("M_WindowFrame",   (0.10,0.13,0.20), rough=0.52)
+    M["glass"]        = mat("M_Glass",         (0.80,0.92,0.95), rough=0.04, alpha=0.25)
+    # Equipment
+    M["espresso"]     = mat("M_Espresso",      (0.82,0.80,0.77), rough=0.12, metal=0.92)
+    M["chalkboard"]   = mat("M_Chalkboard",    (0.06,0.08,0.10), rough=0.96)
+    M["screen"]       = mat("M_Screen",        (0.05,0.07,0.12), rough=0.95)
+    # Plants
+    M["pot"]          = mat("M_Pot",           (0.60,0.45,0.35), rough=0.80)
+    M["soil"]         = mat("M_Soil",          (0.20,0.12,0.06), rough=1.00)
+    M["leaves"]       = mat("M_Leaves",        (0.15,0.42,0.18), rough=0.88)
+    M["stem"]         = mat("M_Stem",          (0.25,0.14,0.06), rough=0.75)
+    # Lights
+    M["shade"]        = mat("M_LampShade",     (0.22,0.20,0.18), rough=0.30, metal=0.80)
+    M["bulb"]         = mat("M_Bulb",          (1.00,0.96,0.82),
+                            emit=(1.00,0.96,0.82), emit_str=5.0)
+    return M
+
+# ──────────────────────────────────────────────
+#  ARCHITECTURE
+# ──────────────────────────────────────────────
+
+def build_room(M, col):
+    wt = CFG["wall_thickness"]
+    h  = CFG["room_h"]
+
+    # Floor
+    o = box("ARCH_Floor", (0, 0, -CFG["floor_thickness"]/2),
+            (HW, HD, CFG["floor_thickness"]/2), M["floor"], col)
+
+    # Ceiling
+    box("ARCH_Ceiling", (0, 0, h + 0.05), (HW, HD, 0.05), M["ceiling"], col)
+
+    # Back wall — navy accent (counter side)
+    box("ARCH_Wall_Back",  (0, -HD, h/2), (HW, wt/2, h/2), M["wall_navy"], col)
+
+    # Side walls
+    box("ARCH_Wall_Left",  (-HW, 0, h/2), (wt/2, HD, h/2), M["wall_warm"], col)
+    box("ARCH_Wall_Right", ( HW, 0, h/2), (wt/2, HD, h/2), M["wall_warm"], col)
+
+    # Front wall — solid strips left and right of windows
+    box("ARCH_Wall_Front_L", (-6.0, HD, h/2), (2.0, wt/2, h/2), M["wall_warm"], col)
+    box("ARCH_Wall_Front_R", ( 6.0, HD, h/2), (2.0, wt/2, h/2), M["wall_warm"], col)
+
+    # Baseboards
+    box("ARCH_Base_Back",  (0,  -HD+0.08,  0.08), (HW,  0.04, 0.08), M["baseboard"], col)
+    box("ARCH_Base_Left",  (-HW+0.08, 0,   0.08), (0.04, HD,  0.08), M["baseboard"], col)
+    box("ARCH_Base_Right", ( HW-0.08, 0,   0.08), (0.04, HD,  0.08), M["baseboard"], col)
+
+    # Entrance rug
+    box("ARCH_Rug", (0, HD-1.3, 0.02), (1.8, 0.85, 0.02), M["rug"], col)
+
+    # Ceiling coving strip (decorative)
+    for axis, loc, sc in [
+        ("back",  (0, -HD+0.08, h-0.12), (HW, 0.06, 0.06)),
+        ("left",  (-HW+0.08, 0, h-0.12), (0.06, HD, 0.06)),
+        ("right", ( HW-0.08, 0, h-0.12), (0.06, HD, 0.06)),
+    ]:
+        box(f"ARCH_Coving_{axis}", loc, sc, M["baseboard"], col)
+
+# ──────────────────────────────────────────────
+#  WINDOWS & DOOR
+# ──────────────────────────────────────────────
+
+def build_windows(M, col):
+    h = CFG["room_h"]
+    # Three large windows centred at x = -5.5, 0, +5.5
+    for i, wx in enumerate([-5.5, 0.0, 5.5]):
+        wy = HD
+        wz = 1.55
+        # Outer frame
+        box(f"WIN_Frame_{i+1}",   (wx, wy, wz),         (1.65, 0.09, 1.55), M["win_frame"], col)
+        # Glass pane (two panes stacked)
+        box(f"WIN_Glass_Lo_{i+1}", (wx, wy-0.05, wz-0.4), (1.50, 0.03, 1.10), M["glass"], col)
+        box(f"WIN_Glass_Hi_{i+1}", (wx, wy-0.05, wz+0.55), (1.50, 0.03, 0.40), M["glass"], col)
+        # Mid rail
+        box(f"WIN_Rail_{i+1}",    (wx, wy-0.02, wz+0.08), (1.65, 0.07, 0.05), M["win_frame"], col)
+        # Sill
+        box(f"WIN_Sill_{i+1}",    (wx, wy-0.12, 0.08),    (1.75, 0.22, 0.05), M["win_frame"], col)
+
+    # Door frame + glass
+    box("ARCH_Door_Frame",  (0, HD-0.02, 1.2),  (0.55, 0.10, 1.20), M["win_frame"], col)
+    box("ARCH_Door_Glass",  (0, HD-0.06, 1.05), (0.44, 0.04, 1.00), M["glass"],     col)
+    # Handle
+    cyl("ARCH_Door_Handle_H", (0.20, HD-0.12, 1.05), 0.015, 0.20,
+        rot=(0, 90, 0), m=M["metal"], col=col)
+    cyl("ARCH_Door_Handle_V", (0.20, HD-0.12, 1.05), 0.012, 0.04,
+        m=M["metal"], col=col)
+    # Door mat sign box (Latte Lane sandwich board)
+    box("ARCH_SignBoard",    (1.2, HD-0.6, 0.55), (0.18, 0.06, 0.55), M["chalkboard"], col)
+    box("ARCH_SignBoard_Top",(1.2, HD-0.6, 0.88), (0.20, 0.05, 0.04), M["wood_dark"],  col)
+
+# ──────────────────────────────────────────────
+#  COFFEE COUNTER
+# ──────────────────────────────────────────────
+
+def build_counter(M, col):
+    by = -HD + CFG["counter_y_offset"]   # front face Y of counter
+
+    # ── Main counter body ──
+    box("CTR_Body",   (0, by, 0.58),  (5.60, 0.46, 0.58), M["ctr_body"], col)
+    box("CTR_Top",    (0, by, 1.18),  (5.68, 0.54, 0.06), M["ctr_top"],  col)
+    # Toe kick
+    box("CTR_Kick",   (0, by+0.40, 0.07), (5.60, 0.06, 0.07), M["wood_dark"], col)
+
+    # Under-counter shelves (visible through open front)
+    for i, sx in enumerate([-3.5, -2.1, -0.7, 0.7, 2.1, 3.5]):
+        box(f"CTR_Shelf_{i}", (sx, by-0.02, 0.52), (0.55, 0.04, 0.38), M["wood_dark"], col)
+
+    # ── Back bar ──
+    box("CTR_BackBar_Body",   (0, -HD+0.65, 1.55),  (5.58, 0.32, 1.55), M["ctr_body"],  col)
+    box("CTR_BackBar_Top",    (0, -HD+0.65, 3.12),  (5.58, 0.32, 0.04), M["ctr_top"],   col)
+    # Back bar display shelves
+    for si, sz in enumerate([0.58, 1.15, 1.75, 2.35]):
+        box(f"CTR_BackBar_Shelf_{si}", (0, -HD+0.46, sz), (5.45, 0.30, 0.04), M["wood_dark"], col)
+
+    # ── Espresso machines ──
+    for ex in [-2.4, 0.6]:
+        _espresso(ex, by, M, col)
+
+    # ── Grinder ──
+    _grinder(-3.8, by, M, col)
+
+    # ── Drip coffee station ──
+    box("CTR_DripStation", (-4.8, by-0.1, 1.28), (0.35, 0.28, 0.14), M["espresso"], col)
+    cyl("CTR_Carafe",      (-4.8, by+0.06, 1.28), 0.08, 0.22, m=M["glass"],   col=col)
+
+    # ── Cash register (right side) ──
+    _cash_register(3.9, by, M, col)
+
+    # Cups on back bar shelf
+    for ci, cx in enumerate([-4.5,-3.5,-2.5,-1.5,-0.5,0.5,1.5,2.5,3.5,4.5]):
+        cyl(f"CTR_Cup_{ci}", (cx, -HD+0.38, 2.46), 0.07, 0.10, m=M["espresso"], col=col)
+
+def _espresso(x, fy, M, col):
+    tag = f"E{int(abs(x)*10)}"
+    box(f"ESP_{tag}_Body", (x, fy-0.08, 1.34),   (0.42, 0.34, 0.24), M["espresso"], col)
+    box(f"ESP_{tag}_Top",  (x, fy-0.08, 1.60),   (0.40, 0.32, 0.04), M["espresso"], col)
+    box(f"ESP_{tag}_Front",(x, fy+0.08, 1.38),   (0.38, 0.04, 0.16), M["metal"],    col)
+    # Portafilters
+    for px, pz in [(x-0.14, 1.22), (x+0.14, 1.22)]:
+        cyl(f"ESP_{tag}_PF_{int(px*10)}", (px, fy+0.14, pz), 0.038, 0.18,
+            rot=(90, 0, 0), m=M["metal_dark"], col=col)
+    # Steam wand
+    cyl(f"ESP_{tag}_Steam", (x+0.30, fy-0.04, 1.50), 0.016, 0.38,
+        m=M["metal"], col=col)
+    cyl(f"ESP_{tag}_SteamTip", (x+0.30, fy-0.04, 1.28), 0.018, 0.06,
+        m=M["metal"], col=col)
+    # Water spout
+    cyl(f"ESP_{tag}_Spout", (x-0.30, fy+0.05, 1.22), 0.010, 0.16,
+        rot=(90, 0, 0), m=M["metal"], col=col)
+
+def _grinder(x, fy, M, col):
+    box("GRD_Body",   (x, fy-0.05, 1.26), (0.20, 0.20, 0.16), M["metal"],    col)
+    cyl("GRD_Hopper", (x, fy-0.05, 1.52), 0.10, 0.28,          m=M["metal"], col=col)
+    cyl("GRD_Spout",  (x, fy+0.10, 1.20), 0.03, 0.14,
+        rot=(75, 0, 0), m=M["metal"], col=col)
+
+def _cash_register(x, fy, M, col):
+    box("CASH_Base",    (x, fy-0.05, 1.22),  (0.34, 0.28, 0.10), M["metal"],  col)
+    box("CASH_Screen",  (x-0.04, fy+0.04, 1.50), (0.24, 0.03, 0.26), M["screen"], col)
+    box("CASH_Arm",     (x-0.04, fy-0.05, 1.34), (0.02, 0.02, 0.16), M["metal"],  col)
+    # Tablet reader
+    box("CASH_Tablet",  (x+0.22, fy+0.02, 1.26), (0.10, 0.02, 0.18), M["screen"], col)
+    # Tip jar
+    cyl("CASH_TipJar",  (x-0.28, fy+0.05, 1.24), 0.055, 0.14, m=M["glass"],  col=col)
+
+# ──────────────────────────────────────────────
+#  MENU BOARDS
+# ──────────────────────────────────────────────
+
+def build_menu_boards(M, col):
+    # Three chalkboard panels high on the back wall
+    for i, bx in enumerate([-3.8, 0.0, 3.8]):
+        bz = 2.85
+        by = -HD + 0.12
+        box(f"MENU_Board_{i+1}",   (bx, by, bz),       (1.60, 0.06, 0.72), M["chalkboard"], col)
+        # Wooden frame
+        box(f"MENU_FrT_{i+1}", (bx, by-0.02, bz+0.74), (1.63, 0.05, 0.05), M["wood_dark"],  col)
+        box(f"MENU_FrB_{i+1}", (bx, by-0.02, bz-0.74), (1.63, 0.05, 0.05), M["wood_dark"],  col)
+        box(f"MENU_FrL_{i+1}", (bx-1.63, by-0.02, bz), (0.05, 0.05, 0.79), M["wood_dark"],  col)
+        box(f"MENU_FrR_{i+1}", (bx+1.63, by-0.02, bz), (0.05, 0.05, 0.79), M["wood_dark"],  col)
+
+# ──────────────────────────────────────────────
+#  TABLES & CHAIRS
+# ──────────────────────────────────────────────
+
+def _chair(prefix, tx, ty, face_deg, M, col):
+    """One chair placed 0.5 m from (tx, ty) facing face_deg."""
+    rad = math.radians(face_deg)
+    cx  = tx + 0.50 * math.sin(rad)
+    cy  = ty + 0.50 * math.cos(rad)
+
+    # Seat
+    s = box(f"{prefix}_Seat", (cx, cy, 0.48), (0.22, 0.22, 0.04), M["chair_seat"], col)
+    s.rotation_euler[2] = -rad
+
+    # Four legs
+    for dx, dy in [(0.18,0.18),(-0.18,0.18),(0.18,-0.18),(-0.18,-0.18)]:
+        lx = cx + dx*math.cos(rad) - dy*math.sin(rad)
+        ly = cy + dx*math.sin(rad) + dy*math.cos(rad)
+        cyl(f"{prefix}_Leg_{dx:.0f}{dy:.0f}", (lx, ly, 0.23),
+            0.016, 0.46, m=M["metal"], col=col)
+
+    # Back rest
+    bx = cx - 0.22*math.sin(rad)
+    by = cy - 0.22*math.cos(rad)
+    b = box(f"{prefix}_Back", (bx, by, 0.78), (0.22, 0.04, 0.30), M["chair_seat"], col)
+    b.rotation_euler[2] = -rad
+    cyl(f"{prefix}_BackRod", (bx, by, 0.58), 0.015, 0.18, m=M["metal"], col=col)
+
+def _table(name, x, y, M, col, chairs=2):
+    cyl(f"TBL_{name}_Top",  (x, y, 0.79), 0.52, 0.055, m=M["ctr_top"],  col=col, verts=24)
+    cyl(f"TBL_{name}_Ped",  (x, y, 0.40), 0.05, 0.78,  m=M["metal"],    col=col)
+    cyl(f"TBL_{name}_Base", (x, y, 0.04), 0.22, 0.04,  m=M["metal"],    col=col, verts=24)
+    step = 360 / chairs
+    for i in range(chairs):
+        _chair(f"CHR_{name}_{i+1}", x, y, i * step, M, col)
+
+def build_tables(M, col):
+    """12 tables, 24 chairs (2 per table). 3 rows × 4 columns."""
+    xs   = [-5.5, -1.8, 1.8, 5.5]
+    ys   = [-1.5,  1.5, 4.0]
+    idx  = 1
+    for y in ys:
+        for x in xs:
+            _table(f"T{idx:02d}", x, y, M, col, chairs=2)
+            idx += 1
+
+# ──────────────────────────────────────────────
+#  PLANTS
+# ──────────────────────────────────────────────
+
+def _plant(name, x, y, sc=1.0, M=None, col=None):
+    # Pot
+    cyl(f"PLT_{name}_Pot",  (x, y, 0.20*sc), 0.14*sc, 0.30*sc, m=M["pot"],   col=col, verts=16)
+    cyl(f"PLT_{name}_Soil", (x, y, 0.36*sc), 0.13*sc, 0.01,    m=M["soil"],  col=col)
+    # Trunk / stem
+    cyl(f"PLT_{name}_Stem", (x, y, 0.60*sc), 0.022*sc, 0.42*sc, m=M["stem"], col=col)
+    # Foliage spheres
+    offsets = [(0,0,0.88),(0.14,0.08,0.96),(-0.12,-0.06,0.92),(0.06,-0.14,0.90)]
+    for fi, (ox, oy, oz) in enumerate(offsets):
+        r = [0.24, 0.18, 0.16, 0.14][fi]
+        sph(f"PLT_{name}_F{fi}", (x+ox*sc, y+oy*sc, oz*sc), r*sc, M["leaves"], col)
+
+def build_plants(M, col):
+    # Large corner trees
+    _plant("CornerBL", -HW+0.55, -HD+0.55, sc=1.9, M=M, col=col)
+    _plant("CornerBR",  HW-0.55, -HD+0.55, sc=1.9, M=M, col=col)
+    # Entrance flanking plants
+    _plant("EntL", -2.3, HD-0.65, sc=1.45, M=M, col=col)
+    _plant("EntR",  2.3, HD-0.65, sc=1.45, M=M, col=col)
+    # Window sill succulents
+    for i, wx in enumerate([-5.5, 0.0, 5.5]):
+        _plant(f"Sill{i}", wx, HD-0.28, sc=0.55, M=M, col=col)
+    # Counter-side plant
+    _plant("CounterL", -5.85, -HD+2.4, sc=1.30, M=M, col=col)
+    # Mid-room accent
+    _plant("MidL", -HW+1.0, 2.8, sc=1.10, M=M, col=col)
+
+# ──────────────────────────────────────────────
+#  CEILING LIGHTS (pendant + actual lamps)
+# ──────────────────────────────────────────────
+
+def build_ceiling_lights(M, obj_col, lamp_col):
+    h = CFG["room_h"]
+    positions = []
+    # Over counter
+    for px in [-3.5, -1.5, 0.5, 2.5]:
+        positions.append((px, -HD + 2.5))
+    # Over tables
+    for py in [-1.5, 1.5, 4.0]:
+        for px in [-5.5, -1.8, 1.8, 5.5]:
+            positions.append((px, py))
+    # Centre corridor fillers
+    for py in [0.2, 3.0]:
+        positions.append((0.0, py))
+
+    for i, (px, py) in enumerate(positions):
+        pz = h
+        # Cord
+        cyl(f"LMP_Cord_{i}",  (px, py, pz-0.32), 0.007, 0.58, m=M["metal"], col=obj_col)
+        # Dome shade
+        cone(f"LMP_Shade_{i}", (px, py, pz-0.70), 0.22, 0.05, 0.30, M["shade"], obj_col)
+        # Bulb disc
+        cyl(f"LMP_Bulb_{i}",  (px, py, pz-0.87), 0.055, 0.05, m=M["bulb"], col=obj_col)
+        # Ceiling rose
+        cyl(f"LMP_Rose_{i}",  (px, py, pz-0.02), 0.055, 0.04, m=M["metal"], col=obj_col)
+        # Point light
+        lamp(f"LAMP_{i}", (px, py, pz-0.90), energy=130,
+             kind='POINT', col=lamp_col)
+
+# ──────────────────────────────────────────────
+#  SCENE LIGHTING
+# ──────────────────────────────────────────────
+
+def build_scene_lights(lamp_col):
+    # Sun through front windows — warm late-afternoon angle
+    sd = bpy.data.lights.new("LIGHT_Sun", 'SUN')
+    sd.energy = 2.8
+    sd.color  = CFG["sun_color"]
+    sd.angle  = math.radians(2.0)
+    so = bpy.data.objects.new("LIGHT_Sun", sd)
+    so.location       = (9.0, HD+3.0, 5.5)
+    so.rotation_euler = [math.radians(52), 0, math.radians(-38)]
+    bpy.context.scene.collection.objects.link(so)
+    link(so, lamp_col)
+
+    # Counter key spot
+    lamp("LIGHT_CounterSpot", (0, -HD+2.5, CFG["room_h"]-0.15),
+         energy=800, kind='SPOT', spot_deg=60, spot_blend=0.40, col=lamp_col)
+
+    # Warm fill bounce (left wall)
+    lamp("LIGHT_Fill_L", (-HW+0.5, 0, 1.8), energy=40, kind='POINT',
+         color=(1.0, 0.85, 0.68), col=lamp_col)
+    lamp("LIGHT_Fill_R", ( HW-0.5, 0, 1.8), energy=30, kind='POINT',
+         color=(1.0, 0.88, 0.72), col=lamp_col)
+
+    # World ambient (very soft warm sky)
+    bpy.context.scene.world.use_nodes = True
+    bg = bpy.context.scene.world.node_tree.nodes["Background"]
+    bg.inputs["Color"].default_value    = (0.86, 0.82, 0.76, 1.0)
+    bg.inputs["Strength"].default_value = 0.25
+
+# ──────────────────────────────────────────────
+#  CAMERAS  (20 total)
+# ──────────────────────────────────────────────
+
+def build_cameras(col):
+    """
+    Each entry: (name, location, rotation_euler_deg, focal_mm)
+    Rotation convention: (pitch, roll, yaw) in Blender = (X, Y, Z) Euler.
+    All cameras point roughly toward their subject.
+    """
+    h = CFG["room_h"]
+    cameras = [
+        # ── Establishing / wide ──────────────────────────────────────────────
+        ("CAM_EXTERIOR",
+            ( 0.0,  HD+7.0,  2.4),   (76,   0, 180),  32),
+        ("CAM_ENTRANCE",
+            ( 0.0,  HD-0.4,  1.65),  (88,   0, 180),  28),
+        ("CAM_CENTER_WIDE",
+            ( 0.0,  4.0,     2.30),  (84,   0, 180),  24),
+        ("CAM_CINEMATIC_WIDE",
+            ( 0.0,  6.8,     3.00),  (78,   0, 180),  18),
+        ("CAM_OVERHEAD",
+            ( 0.0,  0.0,  h-0.25),   ( 0,   0,   0),  24),
+
+        # ── Counter & bar ────────────────────────────────────────────────────
+        ("CAM_COUNTER_WIDE",
+            ( 0.0,  2.0,     1.85),  (87,   0, 180),  28),
+        ("CAM_COUNTER_CLOSE",
+            ( 0.0, -HD+4.8,  1.50),  (84,   0, 180),  50),
+        ("CAM_BARISTA_POV",
+            ( 0.0, -HD+1.4,  1.72),  (92,   0,   0),  35),
+        ("CAM_CUSTOMER_POV",
+            ( 0.0, -HD+4.5,  1.62),  (87,   0, 180),  50),
+        ("CAM_MENU_BOARD",
+            ( 0.0, -HD+6.0,  2.45),  (78,   0, 180),  70),
+        ("CAM_CASH_REGISTER",
+            ( 3.2, -HD+5.2,  1.55),  (84,   0, 215),  85),
+
+        # ── Seating area ─────────────────────────────────────────────────────
+        ("CAM_WINDOW_TABLE",
+            (-5.5,  4.8,     1.58),  (84,   0,-115),  50),
+        ("CAM_CORNER_TABLE",
+            (-HW+1.3, -1.5,  1.58), (84,   0,-140),  50),
+        ("CAM_TWO_PERSON_DIALOGUE",
+            ( 1.8,  1.5,     1.48),  (84,   0, 158),  85),
+        ("CAM_GROUP_TABLE",
+            (-1.8, -1.5,     1.95),  (76,   0, 152),  35),
+
+        # ── Sides & doorway ──────────────────────────────────────────────────
+        ("CAM_LEFT_SIDE",
+            (-HW+1.1, 0.0,   1.72),  (88,   0, -90),  35),
+        ("CAM_RIGHT_SIDE",
+            ( HW-1.1, 0.0,   1.72),  (88,   0,  90),  35),
+        ("CAM_DOORWAY",
+            ( 0.0,  HD-1.9,  1.68),  (88,   0,   0),  35),
+        ("CAM_BACK_ROOM",
+            ( 0.0, -HD+0.45, 1.72),  (90,   0,   0),  35),
+
+        # ── Window & atmosphere ──────────────────────────────────────────────
+        ("CAM_WINDOW_LOOKING_OUT",
+            (-5.5,  HD-1.3,  1.62),  (90,   0,   0),  40),
+    ]
+
+    for name, loc, rot, focal in cameras:
+        o = cam(name, loc, rot, focal=focal, col=col)
+
+    # Default render camera
+    bpy.context.scene.camera = bpy.data.objects["CAM_CINEMATIC_WIDE"]
+
+# ──────────────────────────────────────────────
+#  RENDER SETTINGS
+# ──────────────────────────────────────────────
+
+def configure_render():
+    sc = bpy.context.scene
+    sc.render.engine              = 'CYCLES'
+    sc.cycles.samples             = 128
+    sc.cycles.use_denoising       = True
+    sc.cycles.denoiser            = 'OPENIMAGEDENOISE'
+    sc.cycles.max_bounces         = 8
+    sc.cycles.caustics_reflective = False
+    sc.cycles.caustics_refractive = False
+    sc.render.resolution_x        = 1920
+    sc.render.resolution_y        = 1080
+    sc.render.resolution_percentage = 100
+    sc.render.film_transparent    = False
+    sc.render.image_settings.file_format = 'PNG'
+    sc.view_settings.view_transform = 'Filmic'
+    sc.view_settings.look           = 'Medium High Contrast'
+    sc.view_settings.exposure       = 0.1
+    sc.view_settings.gamma          = 1.0
+
+# ──────────────────────────────────────────────
+#  MAIN
+# ──────────────────────────────────────────────
+
+def main():
+    print("\n" + "="*55)
+    print("  Latte Lane Coffee Shop — Scene Build")
+    print("="*55)
+
+    clear_scene()
+
+    # Collection hierarchy
+    root      = new_col("LatteLane")
+    arch_col  = new_col("Architecture", root)
+    ctr_col   = new_col("Counter",      root)
+    furn_col  = new_col("Furniture",    root)
+    light_col = new_col("Lights",       root)
+    plant_col = new_col("Plants",       root)
+    cam_col   = new_col("Cameras",      root)
+
+    M = build_mats()
+    print(f"[OK] {len(M)} materials")
+
+    build_room(M, arch_col)
+    print("[OK] Room shell")
+
+    build_windows(M, arch_col)
+    print("[OK] Windows & door")
+
+    build_counter(M, ctr_col)
+    print("[OK] Coffee counter")
+
+    build_menu_boards(M, ctr_col)
+    print("[OK] Menu boards")
+
+    build_tables(M, furn_col)
+    print("[OK] 12 tables / 24 chairs")
+
+    build_plants(M, plant_col)
+    print("[OK] Plants")
+
+    build_ceiling_lights(M, light_col, light_col)
+    print("[OK] Ceiling pendant lights")
+
+    build_scene_lights(light_col)
+    print("[OK] Scene lights (sun, spots, fill, world)")
+
+    build_cameras(cam_col)
+    print("[OK] 20 cameras")
+
+    configure_render()
+    print("[OK] Render — Cycles 1920×1080 Filmic")
+
+    print("="*55)
+    print(f"  Objects   : {len(bpy.data.objects)}")
+    print(f"  Materials : {len(bpy.data.materials)}")
+    print(f"  Lights    : {sum(1 for o in bpy.data.objects if o.type=='LIGHT')}")
+    print(f"  Cameras   : {sum(1 for o in bpy.data.objects if o.type=='CAMERA')}")
+    print("  Active cam : CAM_CINEMATIC_WIDE")
+    print("="*55 + "\n")
+
+main()
